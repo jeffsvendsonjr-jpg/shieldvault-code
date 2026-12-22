@@ -18,6 +18,7 @@
     catchSoundChoice: 'standard',
     emailReviewGuard: false,
     phoneReviewGuard: false,
+    experimentalContextualGuard: false,
   };
 
   const ids = Object.keys(DEFAULTS).filter((id) => typeof DEFAULTS[id] === 'boolean');
@@ -92,7 +93,8 @@
   function collectState() {
     const state = {};
     ids.forEach(function (id) {
-      state[id] = Boolean(document.getElementById(id).checked);
+      const el = document.getElementById(id);
+      state[id] = el ? Boolean(el.checked) : Boolean(currentSettings[id]);
     });
     state.catchSoundChoice = soundChoice.value;
 

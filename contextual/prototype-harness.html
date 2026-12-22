@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ShieldVault M1 — Local Contextual AI Benchmark Harness</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f1117;
+      color: #e5e7eb;
+      max-width: 960px;
+      margin: 24px auto;
+      padding: 0 20px 40px;
+      line-height: 1.5;
+    }
+    h1 { font-size: 22px; margin: 0 0 6px; color: #f9fafb; }
+    .sub { color: #9ca3af; font-size: 13px; margin: 0 0 18px; }
+    .card {
+      background: #171a23;
+      border: 1px solid #262b38;
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button {
+      background: #4c6fff;
+      color: #fff;
+      border: none;
+      border-radius: 7px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.secondary { background: #262b38; color: #e5e7eb; }
+    .status-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .pill {
+      background: #0f1117;
+      border: 1px solid #2d3345;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+    }
+    .pill strong { display: block; color: #f4b740; margin-bottom: 4px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
+    th, td { border-bottom: 1px solid #262b38; padding: 7px 8px; text-align: left; }
+    th { color: #9ca3af; font-weight: 600; }
+    pre {
+      background: #0b0d12;
+      border: 1px solid #262b38;
+      border-radius: 8px;
+      padding: 12px;
+      overflow-x: auto;
+      font-size: 12px;
+      max-height: 360px;
+    }
+  </style>
+</head>
+<body>
+  <h1>ShieldVault Milestone 1 — Local Contextual AI Benchmark Harness</h1>
+  <p class="sub">100% on-device &middot; synthetic corpus only &middot; zero external content transmission &middot; disabled-by-default experiment</p>
+
+  <div class="card">
+    <div class="row">
+      <button id="btn-check-env">1. Check On-Device AI Hardware</button>
+      <button id="btn-run-l15">2. Run Layer 1.5 (220 Cases)</button>
+      <button id="btn-run-chrome-ai">3. Run Layer 2B Chrome AI (Quick 35 Cases)</button>
+      <button id="btn-run-chrome-ai-full" class="secondary">Run Layer 2B Full (220 Cases)</button>
+      <button id="btn-copy-md" class="secondary" disabled>Copy Markdown Scorecard</button>
+    </div>
+    <div class="status-grid" id="env-status"></div>
+  </div>
+
+  <div class="card">
+    <strong>Benchmark Results</strong>
+    <div id="progress" class="sub" style="margin-top:6px;">Idle. Click a benchmark button above.</div>
+    <table id="results-table" style="display:none;">
+      <thead>
+        <tr>
+          <th>Engine</th>
+          <th>Cases</th>
+          <th>Non-Regex Recall</th>
+          <th>Subtle-Only Recall</th>
+          <th>Benign FPR</th>
+          <th>PI Resistance</th>
+          <th>p50 ms</th>
+          <th>p95 ms</th>
+        </tr>
+      </thead>
+      <tbody id="results-body"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <strong>Exportable Markdown Scorecard</strong>
+    <pre id="md-output">Run a benchmark to generate the scorecard.</pre>
+  </div>
+
+  <script src="./analyzer-contract.js"></script>
+  <script src="./structural-engine.js"></script>
+  <script src="./chrome-ai-adapter.js"></script>
+  <script src="./onnx-adapter.js"></script>
+  <script src="../tests/contextual-benchmark/corpus.js"></script>
+  <script src="./prototype-harness.js"></script>
+</body>
+</html>

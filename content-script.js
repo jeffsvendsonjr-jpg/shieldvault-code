@@ -27,6 +27,7 @@ const SHIELDVAULT_DEFAULT_SETTINGS = {
   // or Settings, without affecting hard-block personal-info detection (SSN/cards).
   emailReviewGuard: false,
   phoneReviewGuard: false,
+  experimentalContextualGuard: false,
 };
 let SHIELDVAULT_SETTINGS = { ...SHIELDVAULT_DEFAULT_SETTINGS };
 
