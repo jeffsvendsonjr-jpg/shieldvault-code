@@ -458,6 +458,14 @@ test('proofs.html does not advertise free catch sound or platform styling as Pro
   assert.equal(html.includes('Optional sound on block + platform-aware styling'), false);
 });
 
+test('proofs.html links active Pro users to the billing dashboard safely', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'proofs.html'), 'utf8');
+  assert.match(
+    html,
+    /id="pro-manage-billing"[^>]*href="https:\/\/shieldvault\.site\/dashboard"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/
+  );
+});
+
 test('content-script default settings match background/settings (email/phone review OFF)', () => {
   const h = createDomHarness();
   const defaults = vm.runInContext('SHIELDVAULT_DEFAULT_SETTINGS', h.context);
