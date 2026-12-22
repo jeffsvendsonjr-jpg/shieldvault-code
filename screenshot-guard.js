@@ -27,21 +27,28 @@
     return SCREENSHOT_NAME.test(file.name || '');
   }
 
+  function isTrustedAction(event, host, button) {
+    if (typeof isTrustedOverlayAction === 'function') {
+      return isTrustedOverlayAction(event, host, button);
+    }
+    return Boolean(event && event.isTrusted === true);
+  }
+
   function showScreenshotReview(sourceLabel) {
     if (!enabled || isPaused() || !document.body) return;
     const now = Date.now();
     if (now - lastNoticeAt < 1200) return;
     lastNoticeAt = now;
 
-    const existing = document.getElementById('shieldvault-screenshot-review');
-    if (existing) existing.remove();
+    const host = typeof createIsolatedOverlayHost === 'function'
+      ? createIsolatedOverlayHost('shieldvault-screenshot-review', 'corner')
+      : null;
+    if (!host) return;
 
     const card = document.createElement('div');
-    card.id = 'shieldvault-screenshot-review';
     card.setAttribute('role', 'status');
     card.style.cssText = [
-      'position:fixed','right:18px','bottom:18px','z-index:2147483647',
-      'width:min(360px,calc(100vw - 36px))','padding:14px',
+      'width:min(360px,calc(100vw - 36px))','padding:14px','box-sizing:border-box',
       'border:1px solid rgba(251,191,36,.55)','border-radius:12px',
       'background:rgba(17,24,39,.96)','box-shadow:0 16px 40px rgba(0,0,0,.35)',
       'color:#f9fafb','font-family:system-ui,-apple-system,BlinkMacSystemFont,sans-serif',
@@ -70,28 +77,32 @@
     dismiss.type = 'button';
     dismiss.textContent = 'Got it';
     dismiss.style.cssText = 'border:1px solid #4b5563;background:#1f2937;color:#f9fafb;border-radius:7px;padding:6px 9px;cursor:pointer';
-    dismiss.addEventListener('click', () => card.remove());
+    dismiss.addEventListener('click', (event) => {
+      if (!isTrustedAction(event, host.host, dismiss)) return;
+      host.host.remove();
+    });
     actions.appendChild(dismiss);
 
     const turnOff = document.createElement('button');
     turnOff.type = 'button';
     turnOff.textContent = 'Turn off screenshot review';
     turnOff.style.cssText = 'border:0;background:none;color:#9ca3af;text-decoration:underline;padding:4px 0;cursor:pointer;font-size:12px';
-    turnOff.addEventListener('click', async () => {
+    turnOff.addEventListener('click', async (event) => {
+      if (!isTrustedAction(event, host.host, turnOff)) return;
       try {
         const result = await chrome.storage.local.get([SETTINGS_KEY]);
         const current = result && result[SETTINGS_KEY] ? result[SETTINGS_KEY] : {};
         await chrome.storage.local.set({ [SETTINGS_KEY]: { ...current, screenshotReviewGuard: false } });
         enabled = false;
       } catch (_) {}
-      card.remove();
+      host.host.remove();
     });
     actions.appendChild(turnOff);
     card.appendChild(actions);
 
     // Security review notices persist until the user explicitly acknowledges
     // them or disables screenshot review. Do not silently auto-dismiss.
-    document.body.appendChild(card);
+    host.root.appendChild(card);
   }
 
   // Normalize newly introduced defaults without overwriting an explicit user choice.
