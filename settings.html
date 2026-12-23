@@ -56,12 +56,36 @@
     }
     .upsell p { color: var(--muted); font-size: 12px; margin: 0 0 6px; line-height: 1.5; }
     .upsell .price { color: #f4b740; font-weight: 600; }
+    .rules-box { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06); }
+    .rules-form { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .rules-form input, .rules-form select {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 6px 8px; font-size: 12px;
+    }
+    .rules-form input { flex: 1 1 140px; }
+    .rules-form button {
+      background: var(--accent); color: #fff; border: none; border-radius: 7px;
+      padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .rule-error { color: #f87171; font-size: 11px; margin: 6px 0 0; display: none; }
+    .rules-list { list-style: none; margin: 8px 0 0; padding: 0; }
+    .rules-list li {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 8px; margin-top: 5px; background: var(--bg);
+      border: 1px solid var(--border); border-radius: 7px; font-size: 12px;
+    }
+    .rule-meta { color: var(--muted); font-family: monospace; font-size: 11px; margin-left: 6px; }
+    .rule-del {
+      background: transparent; color: var(--muted); border: 1px solid var(--border);
+      border-radius: 5px; padding: 2px 7px; font-size: 11px; cursor: pointer;
+    }
+    .rule-del:hover { color: #f87171; border-color: #f87171; }
   </style>
 </head>
 <body>
   <div class="container">
     <h1>ShieldVault Settings</h1>
-    <p class="sub">Core Leak Protection stays separate from Optional Reputation Guard.</p>
+    <p class="sub">Core Leak Protection stays separate from Optional Pro Guards.</p>
 
     <section class="panel">
       <h2>Core Leak Protection</h2>
@@ -101,6 +125,31 @@
     </section>
 
     <section class="panel">
+      <h2>Contextual Protection (Beta) <span class="pro-chip">PRO</span></h2>
+      <p class="hint">Default: OFF. Runs 100% on-device with zero transmission — catches narrative credentials, confidential memos, linked PII, proprietary code/hosts, custom rules, and sensitive file uploads (.env, .pem, .key, .sql, payroll CSVs).</p>
+      <div class="row">
+        <span class="label">Enable Contextual Protection (Beta)</span>
+        <label class="toggle"><input id="experimentalContextualGuard" type="checkbox"><span class="slider"></span></label>
+      </div>
+      <p class="pro-note" id="contextual-pro-note">Contextual Protection runs with ShieldVault Pro. Your toggle is saved — it activates the moment you upgrade from the toolbar popup.</p>
+
+      <div class="rules-box">
+        <span class="label"><strong>Custom Protection Rules</strong> (stored locally on this browser only)</span>
+        <div class="rules-form">
+          <input id="custom-rule-label" type="text" placeholder="Label (e.g. Client codename)" maxlength="80" />
+          <input id="custom-rule-pattern" type="text" placeholder="Term or regex (e.g. Project Falcon)" maxlength="160" />
+          <select id="custom-rule-mode" aria-label="Rule match mode">
+            <option value="term">Exact term</option>
+            <option value="regex">Regex</option>
+          </select>
+          <button id="add-custom-rule" type="button">Add rule</button>
+        </div>
+        <p class="rule-error" id="custom-rule-error"></p>
+        <ul class="rules-list" id="custom-rules-list"></ul>
+      </div>
+    </section>
+
+    <section class="panel">
       <h2>Optional Reputation Guard <span class="pro-chip">PRO</span></h2>
       <p class="hint">Default: OFF</p>
       <div class="row"><span class="label">Enable Reputation Guard</span><label class="toggle"><input id="reputationGuard" type="checkbox"><span class="slider"></span></label></div>
@@ -111,7 +160,7 @@
 
     <section class="panel upsell" id="pro-upsell" style="display: none;">
       <h2>ShieldVault Pro</h2>
-      <p>Behavioral detection (rage, threats, late-night guard), local rephrasing suggestions, and context-aware cooldowns.</p>
+      <p>On-device Contextual Protection (narrative credentials, confidential memos, linked PII, custom rules, sensitive file-upload blocking) plus optional Reputation Guard.</p>
       <p><span class="price">$4.99/mo or $39 once (lifetime)</span> &mdash; upgrade from the ShieldVault toolbar popup.</p>
     </section>
 
