@@ -677,3 +677,92 @@ test('paste resolves event.target and still shows closed overlay if target edita
   const allowBtn = shadowRoot.querySelectorAll('button').find((b) => b.textContent.includes('Allow once'));
   assert.equal(allowBtn, undefined, 'no broken Allow once button when editable target is null');
 });
+
+test('submission-guard rejects focused input[type=submit] and inspects sibling secret field', () => {
+  const h = createDomHarness();
+  const form = h.doc.createElement('form');
+  const textarea = h.doc.createElement('textarea');
+  textarea.value = 'Store this recovery phrase safely';
+  const submitInput = h.doc.createElement('input');
+  submitInput.setAttribute('type', 'submit');
+  submitInput.type = 'submit';
+  submitInput.value = 'Send';
+  form.appendChild(textarea);
+  form.appendChild(submitInput);
+  h.doc.body.appendChild(form);
+
+  submitInput.focus();
+  h.doc.dispatchDocumentEvent(h.createEvent('focusin', { target: submitInput, isTrusted: true }));
+  const submitEv = h.doc.dispatchDocumentEvent(h.createEvent('submit', { target: form, submitter: submitInput, isTrusted: true }));
+  assert.equal(submitEv.defaultPrevented, true, 'focused input[type=submit] must not mask sibling secret field');
+});
+
+test('submission-guard inspects all populated fields in a multi-field form even when focus is on a clean field', () => {
+  const h = createDomHarness();
+  const form = h.doc.createElement('form');
+  const bodyField = h.doc.createElement('textarea');
+  bodyField.value = 'Store this recovery phrase safely';
+  const cleanTitle = h.doc.createElement('input');
+  cleanTitle.setAttribute('type', 'text');
+  cleanTitle.type = 'text';
+  cleanTitle.value = 'Harmless subject line';
+  form.appendChild(cleanTitle);
+  form.appendChild(bodyField);
+  h.doc.body.appendChild(form);
+
+  cleanTitle.focus();
+  h.doc.dispatchDocumentEvent(h.createEvent('focusin', { target: cleanTitle, isTrusted: true }));
+  const submitEv = h.doc.dispatchDocumentEvent(h.createEvent('submit', { target: form, isTrusted: true }));
+  assert.equal(submitEv.defaultPrevented, true, 'clean focused field must not hide secret in another field of the same form');
+});
+
+test('submission-guard scopes native form submit strictly to the submitted form', () => {
+  const h = createDomHarness();
+  const formA = h.doc.createElement('form');
+  const secretA = h.doc.createElement('textarea');
+  secretA.value = 'My key sk-1234567890abcdefghij1234';
+  formA.appendChild(secretA);
+
+  const formB = h.doc.createElement('form');
+  const cleanB = h.doc.createElement('input');
+  cleanB.setAttribute('type', 'text');
+  cleanB.type = 'text';
+  cleanB.value = 'Search query';
+  formB.appendChild(cleanB);
+
+  h.doc.body.appendChild(formA);
+  h.doc.body.appendChild(formB);
+
+  secretA.focus();
+  h.doc.dispatchDocumentEvent(h.createEvent('focusin', { target: secretA, isTrusted: true }));
+  const submitB = h.doc.dispatchDocumentEvent(h.createEvent('submit', { target: formB, isTrusted: true }));
+  assert.equal(submitB.defaultPrevented, false, 'submitting clean Form B must not be blocked by Form A');
+  assert.equal(secretA.value, 'My key sk-1234567890abcdefghij1234', 'Form A draft must not be redacted when Form B submits');
+});
+
+test('submission-guard suppresses paired click across long pointer holds and resets on pointercancel', () => {
+  const h = createDomHarness();
+  const textarea = h.doc.createElement('textarea');
+  textarea.value = 'Mark this draft internal only before sharing';
+  const sendBtn = h.doc.createElement('button');
+  sendBtn.type = 'button';
+  sendBtn.setAttribute('aria-label', 'Send prompt');
+  h.doc.body.appendChild(textarea);
+  h.doc.body.appendChild(sendBtn);
+
+  h.doc.dispatchDocumentEvent(h.createEvent('focusin', { target: textarea, isTrusted: true }));
+  const pdEv = h.doc.dispatchDocumentEvent(h.createEvent('pointerdown', { target: sendBtn, button: 0, isTrusted: true }));
+  assert.equal(pdEv.defaultPrevented, true);
+
+  // Paired click is suppressed cleanly without double-logging even without any short timer assumption
+  const pairedClick = h.doc.dispatchDocumentEvent(h.createEvent('click', { target: sendBtn, isTrusted: true }));
+  assert.equal(pairedClick.defaultPrevented, true);
+  assert.equal(h.sentMessages.filter((m) => m.type === 'SHIELDVAULT_PREVENTED').length, 1);
+
+  // Next independent pointerdown + pointercancel resets state so a later click runs detection
+  h.doc.dispatchDocumentEvent(h.createEvent('pointerdown', { target: sendBtn, button: 0, isTrusted: true }));
+  h.doc.dispatchDocumentEvent(h.createEvent('pointercancel', { target: sendBtn, isTrusted: true }));
+  const laterClick = h.doc.dispatchDocumentEvent(h.createEvent('click', { target: sendBtn, isTrusted: true }));
+  assert.equal(laterClick.defaultPrevented, true);
+  assert.equal(h.sentMessages.filter((m) => m.type === 'SHIELDVAULT_PREVENTED').length, 3);
+});

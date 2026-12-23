@@ -10,53 +10,80 @@
     return;
   }
 
+  const TEXT_INPUT_TYPES = new Set(["", "text", "search", "email", "url", "tel", "password"]);
+
   let lastEditable = null;
-  let recentPointerBlock = null;
-  const POINTER_CLICK_SUPPRESS_MS = 400;
+  let blockedPointerControl = null;
+
+  function isUsableEditable(el) {
+    if (!el || !el.isConnected) return false;
+    if (String(el.tagName || "").toUpperCase() === "INPUT") {
+      const type = String(el.type || (el.getAttribute && el.getAttribute("type")) || "").toLowerCase();
+      if (!TEXT_INPUT_TYPES.has(type)) return false;
+    }
+    return typeof getValue(el) === "string";
+  }
 
   function rememberEditable(target) {
     const el = resolveEditable(target);
-    if (el) lastEditable = el;
-    return el;
-  }
-
-  function isUsableEditable(el) {
-    return Boolean(el && el.isConnected && typeof getValue(el) === "string");
-  }
-
-  function editableInForm(form) {
-    if (!form || typeof form.querySelectorAll !== "function") return null;
-
-    const candidates = form.querySelectorAll(
-      'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"]'
-    );
-
-    // Prefer the most recently edited field when it belongs to this form.
-    if (isUsableEditable(lastEditable) && form.contains(lastEditable)) {
-      return lastEditable;
+    if (isUsableEditable(el)) {
+      lastEditable = el;
+      return el;
     }
-
-    for (const candidate of candidates) {
-      const el = resolveEditable(candidate);
-      if (!isUsableEditable(el)) continue;
-      const value = getValue(el);
-      if (value && value.trim()) return el;
-    }
-
     return null;
   }
 
-  function submissionEditable(trigger) {
+  function editablesInForm(form) {
+    if (!form || typeof form.querySelectorAll !== "function") return [];
+
+    const ordered = [];
+    const seen = new Set();
+    const pushIfPopulated = (el) => {
+      if (!el || seen.has(el) || !isUsableEditable(el)) return;
+      const value = getValue(el);
+      if (!value || !value.trim()) return;
+      seen.add(el);
+      ordered.push(el);
+    };
+
     const active = getActiveEditable();
-    if (isUsableEditable(active)) return active;
+    if (active && form.contains(active)) pushIfPopulated(active);
+    if (lastEditable && form.contains(lastEditable)) pushIfPopulated(lastEditable);
 
-    const form = trigger && typeof trigger.closest === "function"
-      ? trigger.closest("form")
-      : null;
-    const formEditable = editableInForm(form);
-    if (formEditable) return formEditable;
+    const candidates = form.querySelectorAll(
+      'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="tel"], input[type="password"], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"]'
+    );
+    for (const candidate of candidates) {
+      pushIfPopulated(resolveEditable(candidate));
+    }
 
-    return isUsableEditable(lastEditable) ? lastEditable : null;
+    return ordered;
+  }
+
+  function submissionEditables(trigger) {
+    // Resolve native form ownership first so submitting clean Form B never inspects
+    // or redacts a focused/remembered draft belonging to unrelated Form A.
+    const form = trigger && String(trigger.tagName || "").toUpperCase() === "FORM"
+      ? trigger
+      : trigger && typeof trigger.closest === "function"
+        ? trigger.closest("form")
+        : null;
+    if (form) {
+      return editablesInForm(form);
+    }
+
+    // Form-less SPA controls (e.g., chat composers without <form>): inspect the
+    // active and most recently edited populated fields without duplicates.
+    const ordered = [];
+    const seen = new Set();
+    for (const el of [getActiveEditable(), lastEditable]) {
+      if (!el || seen.has(el) || !isUsableEditable(el)) continue;
+      const value = getValue(el);
+      if (!value || !value.trim()) continue;
+      seen.add(el);
+      ordered.push(el);
+    }
+    return ordered;
   }
 
   function controlLabel(control) {
@@ -115,13 +142,15 @@
   }
 
   function inspectSubmission(event, trigger) {
-    const el = submissionEditable(trigger);
-    if (!el) return false;
-
-    const value = getValue(el);
-    if (!value || !value.trim()) return false;
-
-    return handleDetection(value, el, "submit", event) === true;
+    const editables = submissionEditables(trigger);
+    for (const el of editables) {
+      const value = getValue(el);
+      if (!value || !value.trim()) continue;
+      if (handleDetection(value, el, "submit", event) === true) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Keep a field reference across the focus change that normally happens when
@@ -158,23 +187,33 @@
       const form = event.target && String(event.target.tagName || "").toUpperCase() === "FORM"
         ? event.target
         : null;
-      const trigger = event.submitter || form;
+      const trigger = form || event.submitter;
       inspectSubmission(event, trigger);
     },
     true
   );
 
   // Some SPAs trigger submission on pointerdown before click fires.
-  // If pointerdown blocks, suppress the paired click without double-logging a proof.
+  // Track the exact pointer gesture rather than a fixed timeout so long holds
+  // still suppress the paired click cleanly without double-logging proofs.
   document.addEventListener(
     "pointerdown",
     (event) => {
+      blockedPointerControl = null;
       if (typeof event.button === "number" && event.button !== 0) return;
       const control = resolveSubmitControl(event.target);
       if (!control) return;
       if (inspectSubmission(event, control)) {
-        recentPointerBlock = { control, at: Date.now() };
+        blockedPointerControl = control;
       }
+    },
+    true
+  );
+
+  document.addEventListener(
+    "pointercancel",
+    () => {
+      blockedPointerControl = null;
     },
     true
   );
@@ -185,19 +224,18 @@
     "click",
     (event) => {
       const control = resolveSubmitControl(event.target);
-      if (!control) return;
+      if (!control) {
+        blockedPointerControl = null;
+        return;
+      }
 
-      if (
-        recentPointerBlock &&
-        recentPointerBlock.control === control &&
-        Date.now() - recentPointerBlock.at <= POINTER_CLICK_SUPPRESS_MS
-      ) {
-        recentPointerBlock = null;
+      if (blockedPointerControl && blockedPointerControl === control) {
+        blockedPointerControl = null;
         event.preventDefault();
         event.stopImmediatePropagation();
         return;
       }
-      recentPointerBlock = null;
+      blockedPointerControl = null;
       inspectSubmission(event, control);
     },
     true
