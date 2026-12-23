@@ -21,10 +21,12 @@ const SHIELDVAULT_DEFAULT_SETTINGS = {
   lateNightPostAlert: false,
   emotionalPostWarning: false,
   soundOnBlock: false,
+  catchSoundChoice: "standard",
+  screenshotReviewGuard: false,
   // Soft-review categories — each independently toggleable from the review card
   // or Settings, without affecting hard-block personal-info detection (SSN/cards).
-  emailReviewGuard: true,
-  phoneReviewGuard: true,
+  emailReviewGuard: false,
+  phoneReviewGuard: false,
 };
 let SHIELDVAULT_SETTINGS = { ...SHIELDVAULT_DEFAULT_SETTINGS };
 
@@ -77,7 +79,11 @@ function requestVerifiedTier(force = false) {
 requestVerifiedTier(false);
 
 const SHIELDVAULT_BYPASS_WINDOW_MS = 45000;
+const SHIELDVAULT_BEHAVIORAL_BYPASS_WINDOW_MS = 5000;
 const SHIELDVAULT_ACTIVE_BYPASSES = [];
+// Stored in a content-script-private WeakMap (never as a page-writable DOM
+// data attribute) so host page scripts cannot suppress behavioral checks.
+const SHIELDVAULT_BEHAVIORAL_BYPASSES = new WeakMap();
 const SHIELDVAULT_FIELD_IDS = new WeakMap();
 let SHIELDVAULT_FIELD_ID_SEQ = 0;
 
@@ -952,29 +958,148 @@ function svGlassStyles(solidBorder) {
   ];
 }
 
+function setBehavioralBypass(el, text) {
+  if (!el) return;
+  SHIELDVAULT_BEHAVIORAL_BYPASSES.set(el, {
+    hash: contentHash(text),
+    expiresAt: Date.now() + SHIELDVAULT_BEHAVIORAL_BYPASS_WINDOW_MS,
+  });
+}
+
+function clearBehavioralBypass(el) {
+  if (!el) return;
+  SHIELDVAULT_BEHAVIORAL_BYPASSES.delete(el);
+}
+
+function hasBehavioralBypass(el, text) {
+  if (!el) return false;
+  const entry = SHIELDVAULT_BEHAVIORAL_BYPASSES.get(el);
+  if (!entry) return false;
+  if (entry.expiresAt <= Date.now()) {
+    SHIELDVAULT_BEHAVIORAL_BYPASSES.delete(el);
+    return false;
+  }
+  return entry.hash === contentHash(text);
+}
+
+// Mount every ShieldVault overlay inside a closed Shadow DOM so host-page
+// scripts cannot query, restyle, or synthetically click its controls.
+function createIsolatedOverlayHost(id, placement) {
+  if (!document.body) return null;
+  const previous = document.getElementById(id);
+  if (previous) previous.remove();
+
+  const host = document.createElement("div");
+  host.id = id;
+
+  const setImportant = (prop, value) => {
+    if (host.style && typeof host.style.setProperty === "function") {
+      host.style.setProperty(prop, value, "important");
+    }
+  };
+
+  setImportant("all", "initial");
+  setImportant("position", "fixed");
+  setImportant("z-index", "2147483647");
+  setImportant("display", "block");
+  setImportant("visibility", "visible");
+  setImportant("opacity", "1");
+  setImportant("pointer-events", "auto");
+  setImportant("clip-path", "none");
+  setImportant("filter", "none");
+
+  if (placement === "center") {
+    setImportant("top", "50%");
+    setImportant("left", "50%");
+    setImportant("transform", "translate(-50%, -50%)");
+  } else {
+    setImportant("right", "18px");
+    setImportant("bottom", "18px");
+    setImportant("transform", "none");
+  }
+
+  let root = host;
+  if (typeof host.attachShadow === "function") {
+    root = host.attachShadow({ mode: "closed" });
+  }
+  document.body.appendChild(host);
+  return { host, root };
+}
+
+// Reject synthetic page clicks (isTrusted !== true) and hostile CSS tampering
+// (hidden, near-transparent, collapsed, or off-screen overlay controls).
+function isTrustedOverlayAction(event, host, buttonEl) {
+  if (!event || event.isTrusted !== true) return false;
+  if (!host || !host.isConnected) return false;
+
+  if (typeof window.getComputedStyle === "function") {
+    const style = window.getComputedStyle(host);
+    if (style) {
+      if (style.display === "none" || style.visibility === "hidden" || style.pointerEvents === "none") {
+        return false;
+      }
+      const opacity = parseFloat(style.opacity);
+      if (!Number.isNaN(opacity) && opacity < 0.8) return false;
+    }
+  }
+
+  if (buttonEl && typeof buttonEl.getBoundingClientRect === "function") {
+    const rect = buttonEl.getBoundingClientRect();
+    if (rect && (rect.width < 8 || rect.height < 8)) return false;
+    if (
+      rect &&
+      typeof window.innerWidth === "number" &&
+      typeof window.innerHeight === "number" &&
+      window.innerWidth > 0 &&
+      window.innerHeight > 0
+    ) {
+      if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= window.innerWidth || rect.top >= window.innerHeight) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+function appendGuidanceParts(container, parts) {
+  container.textContent = "";
+  for (const part of parts) {
+    const span = document.createElement("span");
+    span.textContent = part.text;
+    if (part.danger) {
+      span.style.cssText = "color:#dc2626;font-weight:700";
+    }
+    container.appendChild(span);
+  }
+}
+
 function showBlockedOverlay(el, text, detectorNames, options) {
   // SPA transitions (React remounts) can momentarily leave document.body null.
-  if (!document.body) return;
-  const previous = document.getElementById("shieldvault-blocked-overlay");
-  if (previous) previous.remove();
+  const mounted = createIsolatedOverlayHost("shieldvault-blocked-overlay", "corner");
+  if (!mounted) return;
+  const { host, root } = mounted;
 
   // For paste/drop the secret was never inserted into the field (the event was
   // cancelled), so restoring `text` would clobber whatever the user already
   // had. In that case we only register the bypass and ask them to retry.
-  const restoreOnAllow = !(options && options.restoreOnAllow === false);
+  const restoreOnAllow = Boolean(el) && !(options && options.restoreOnAllow === false);
+  const canAllowOnce = Boolean(el);
   let blockedText = String(text || "");
   const expiresAt = Date.now() + SHIELDVAULT_BYPASS_WINDOW_MS;
   const accent = surfaceAccentColor();
   const surface = currentSurfaceName();
+  const guidance =
+    window.ShieldVaultCatchGuidance &&
+    typeof window.ShieldVaultCatchGuidance.guidanceFor === "function"
+      ? window.ShieldVaultCatchGuidance.guidanceFor(detectorNames)
+      : null;
+
   const overlay = document.createElement("div");
-  overlay.id = "shieldvault-blocked-overlay";
   overlay.setAttribute("role", "status");
   overlay.style.cssText = [
-    "position:fixed",
-    "right:18px",
-    "bottom:18px",
     "width:min(340px,calc(100vw - 36px))",
-    "z-index:2147483647",
+    "box-sizing:border-box",
     "padding:14px",
     "border-radius:10px",
     ...svGlassStyles(accent),
@@ -985,12 +1110,16 @@ function showBlockedOverlay(el, text, detectorNames, options) {
   ].join(";");
 
   const title = document.createElement("div");
-  title.textContent = blockedOutcome(detectorNames);
+  title.textContent = guidance ? guidance.title : blockedOutcome(detectorNames);
   title.style.cssText = `font-weight:700;margin-bottom:5px;font-size:14px;color:${accent}`;
   overlay.appendChild(title);
 
   const detail = document.createElement("div");
-  detail.textContent = `ShieldVault redacted risky text from ${surface}. No secret content was stored.`;
+  if (guidance && Array.isArray(guidance.detailParts)) {
+    appendGuidanceParts(detail, guidance.detailParts);
+  } else {
+    detail.textContent = `ShieldVault redacted risky text from ${surface}. No secret content was stored.`;
+  }
   detail.style.cssText = "color:#374151;margin-bottom:8px";
   overlay.appendChild(detail);
 
@@ -998,15 +1127,46 @@ function showBlockedOverlay(el, text, detectorNames, options) {
   detectorList.textContent = Array.isArray(detectorNames) && detectorNames.length
     ? detectorNames.slice(0, 3).join(", ")
     : "Secret detector";
-  detectorList.style.cssText = "color:#6b7280;font-size:12px;margin-bottom:7px";
+  detectorList.style.cssText = guidance
+    ? "color:#6b7280;font-size:12px;margin-bottom:9px"
+    : "color:#6b7280;font-size:12px;margin-bottom:7px";
   overlay.appendChild(detectorList);
 
   const scope = document.createElement("div");
-  scope.textContent = restoreOnAllow
-    ? "Undo is limited to this site, this field, and this exact content."
-    : "Allow once, then retry the paste or drop within the window. Scoped to this site, field, and exact content.";
+  scope.textContent = !canAllowOnce
+    ? `Blocked on ${surface}. No secret content was stored.`
+    : restoreOnAllow
+      ? "Undo is limited to this site, this field, and this exact content."
+      : "Allow once, then retry the paste or drop within the window. Scoped to this site, field, and exact content.";
   scope.style.cssText = "color:#6b7280;font-size:12px;margin-bottom:12px";
   overlay.appendChild(scope);
+
+  if (guidance && guidance.next) {
+    const disclosure = document.createElement("div");
+    disclosure.style.cssText = "margin:0 0 10px 0;padding:9px 10px;border-radius:8px;background:rgba(17,24,39,0.04);border:1px solid rgba(107,114,128,0.18)";
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.textContent = "Safer next step";
+    toggle.style.cssText = "display:flex;align-items:center;justify-content:space-between;width:100%;padding:0;border:0;background:transparent;color:#374151;font-size:12px;font-weight:700;cursor:pointer;text-align:left";
+
+    const next = document.createElement("div");
+    next.hidden = true;
+    next.textContent = guidance.next;
+    next.style.cssText = "color:#4b5563;font-size:12px;line-height:1.45;margin-top:7px";
+
+    toggle.addEventListener("click", (event) => {
+      if (!isTrustedOverlayAction(event, host, toggle)) return;
+      const open = toggle.getAttribute("aria-expanded") === "true";
+      toggle.setAttribute("aria-expanded", open ? "false" : "true");
+      next.hidden = open;
+    });
+
+    disclosure.appendChild(toggle);
+    disclosure.appendChild(next);
+    overlay.appendChild(disclosure);
+  }
 
   // Hard-block cards NEVER offer a one-click disable for a secret category —
   // turning off secret protection should be a deliberate act in Settings.
@@ -1014,7 +1174,10 @@ function showBlockedOverlay(el, text, detectorNames, options) {
   manageLink.type = "button";
   manageLink.textContent = "Manage in Settings";
   manageLink.style.cssText = "background:none;border:none;color:#6b7280;font-size:12px;cursor:pointer;padding:0;margin-bottom:10px;text-decoration:underline";
-  manageLink.addEventListener("click", () => openShieldVaultSettings());
+  manageLink.addEventListener("click", (event) => {
+    if (!isTrustedOverlayAction(event, host, manageLink)) return;
+    openShieldVaultSettings();
+  });
   overlay.appendChild(manageLink);
 
   const actions = document.createElement("div");
@@ -1032,66 +1195,71 @@ function showBlockedOverlay(el, text, detectorNames, options) {
     "cursor:pointer",
   ].join(";");
 
-  const allowOnce = document.createElement("button");
-  allowOnce.type = "button";
-  allowOnce.textContent = restoreOnAllow ? "Undo / allow once (45s)" : "Allow once (45s)";
-  allowOnce.style.cssText = [
-    "padding:7px 10px",
-    "border-radius:7px",
-    `border:1px solid ${accent}`,
-    `background:${accent}`,
-    "color:#fff",
-    "cursor:pointer",
-    "font-weight:600",
-  ].join(";");
-
-  dismiss.addEventListener("click", () => {
+  dismiss.addEventListener("click", (event) => {
+    if (!isTrustedOverlayAction(event, host, dismiss)) return;
     blockedText = "";
-    overlay.remove();
+    host.remove();
   });
+  actions.appendChild(dismiss);
 
-  allowOnce.addEventListener("click", () => {
-    if (!el || Date.now() > expiresAt || !blockedText) {
+  if (canAllowOnce) {
+    const allowOnce = document.createElement("button");
+    allowOnce.type = "button";
+    allowOnce.textContent = restoreOnAllow ? "Undo / allow once (45s)" : "Allow once (45s)";
+    allowOnce.style.cssText = [
+      "padding:7px 10px",
+      "border-radius:7px",
+      `border:1px solid ${accent}`,
+      `background:${accent}`,
+      "color:#fff",
+      "cursor:pointer",
+      "font-weight:600",
+    ].join(";");
+
+    allowOnce.addEventListener("click", (event) => {
+      if (!isTrustedOverlayAction(event, host, allowOnce)) return;
+      if (!el || Date.now() > expiresAt || !blockedText) {
+        allowOnce.disabled = true;
+        allowOnce.textContent = "Expired";
+        return;
+      }
+      addScopedBypass(el, blockedText);
+      // Only re-insert when the field was redacted in place (typed/submit). For
+      // paste/drop, registering the bypass is enough — the user retries the action.
+      if (restoreOnAllow) setValue(el, blockedText);
+      el.focus();
+      blockedText = "";
+      host.remove();
+    });
+
+    const countdown = setInterval(() => {
+      if (!host.isConnected) {
+        clearInterval(countdown);
+        return;
+      }
+      const remaining = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      if (remaining > 0) {
+        allowOnce.textContent = restoreOnAllow
+          ? `Undo / allow once (${remaining}s)`
+          : `Allow once (${remaining}s)`;
+      }
+    }, 1000);
+
+    setTimeout(() => {
+      blockedText = "";
+      clearInterval(countdown);
+      if (!host.isConnected) return;
       allowOnce.disabled = true;
       allowOnce.textContent = "Expired";
-      return;
-    }
-    addScopedBypass(el, blockedText);
-    // Only re-insert when the field was redacted in place (typed/submit). For
-    // paste/drop, registering the bypass is enough — the user retries the action.
-    if (restoreOnAllow) setValue(el, blockedText);
-    el.focus();
-    blockedText = "";
-    overlay.remove();
-  });
+      allowOnce.style.opacity = "0.65";
+      allowOnce.style.cursor = "not-allowed";
+    }, SHIELDVAULT_BYPASS_WINDOW_MS);
 
-  const countdown = setInterval(() => {
-    if (!document.body.contains(overlay)) {
-      clearInterval(countdown);
-      return;
-    }
-    const remaining = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-    if (remaining > 0) {
-      allowOnce.textContent = restoreOnAllow
-        ? `Undo / allow once (${remaining}s)`
-        : `Allow once (${remaining}s)`;
-    }
-  }, 1000);
+    actions.appendChild(allowOnce);
+  }
 
-  setTimeout(() => {
-    blockedText = "";
-    clearInterval(countdown);
-    if (!document.body.contains(overlay)) return;
-    allowOnce.disabled = true;
-    allowOnce.textContent = "Expired";
-    allowOnce.style.opacity = "0.65";
-    allowOnce.style.cursor = "not-allowed";
-  }, SHIELDVAULT_BYPASS_WINDOW_MS);
-
-  actions.appendChild(dismiss);
-  actions.appendChild(allowOnce);
   overlay.appendChild(actions);
-  document.body.appendChild(overlay);
+  root.appendChild(overlay);
 }
 
 // Calm, non-blocking review card for SOFT categories (email / phone / large
@@ -1106,8 +1274,9 @@ function showReviewCard(detectorNames) {
   if (!toggles.length) return;
   toggles.forEach((g) => SHIELDVAULT_REVIEW_SHOWN.add(g.key));
 
-  const existing = document.getElementById("shieldvault-review-card");
-  if (existing) existing.remove();
+  const mounted = createIsolatedOverlayHost("shieldvault-review-card", "corner");
+  if (!mounted) return;
+  const { host, root } = mounted;
 
   const accent = surfaceAccentColor();
   const noticed = detectorNames
@@ -1115,11 +1284,9 @@ function showReviewCard(detectorNames) {
     .join(", ") || "content";
 
   const card = document.createElement("div");
-  card.id = "shieldvault-review-card";
   card.setAttribute("role", "status");
   card.style.cssText = [
-    "position:fixed", "right:18px", "bottom:18px",
-    "width:min(320px,calc(100vw - 36px))", "z-index:2147483647",
+    "width:min(320px,calc(100vw - 36px))", "box-sizing:border-box",
     "padding:12px 14px", "border-radius:10px",
     ...svGlassStyles("#d1d5db"),
     "color:#111827", "font-family:system-ui,-apple-system,BlinkMacSystemFont,sans-serif",
@@ -1145,7 +1312,8 @@ function showReviewCard(detectorNames) {
       "padding:6px 8px", "border-radius:6px", "border:1px dashed #d1d5db",
       "background:transparent", "color:#374151", "cursor:pointer", "font-size:12px",
     ].join(";");
-    off.addEventListener("click", async () => {
+    off.addEventListener("click", async (event) => {
+      if (!isTrustedOverlayAction(event, host, off)) return;
       await disableGuard(guard.key);
       off.textContent = "Turned off — reversible in Settings";
       off.disabled = true;
@@ -1159,12 +1327,15 @@ function showReviewCard(detectorNames) {
   dismiss.type = "button";
   dismiss.textContent = "Dismiss";
   dismiss.style.cssText = "background:none;border:none;color:#6b7280;font-size:12px;cursor:pointer;padding:0;text-decoration:underline";
-  dismiss.addEventListener("click", () => card.remove());
+  dismiss.addEventListener("click", (event) => {
+    if (!isTrustedOverlayAction(event, host, dismiss)) return;
+    host.remove();
+  });
   card.appendChild(dismiss);
 
-  document.body.appendChild(card);
+  root.appendChild(card);
   setTimeout(() => {
-    if (document.body.contains(card)) card.remove();
+    if (host.isConnected) host.remove();
   }, 9000);
 }
 
@@ -1214,6 +1385,10 @@ function showBehavioralModal(text, el, warnings, warningTypes) {
   // Avoid stacking duplicate modals
   if (document.getElementById("shieldvault-behavioral-modal")) return;
 
+  const mounted = createIsolatedOverlayHost("shieldvault-behavioral-modal", "center");
+  if (!mounted) return;
+  const { host, root } = mounted;
+
   // Freeze the input so the text stays visible but the user can't type more.
   // `readonly` only works on INPUT/TEXTAREA — contenteditable composers
   // (ChatGPT, X, Discord) ignore it, so those are frozen via contentEditable.
@@ -1247,19 +1422,15 @@ function showBehavioralModal(text, el, warnings, warningTypes) {
   const accent = surfaceAccentColor();
   const surface = currentSurfaceName();
   const modal = document.createElement("div");
-  modal.id = "shieldvault-behavioral-modal";
+  modal.setAttribute("role", "dialog");
   modal.style.cssText = [
-    "position:fixed",
-    "top:50%",
-    "left:50%",
-    "transform:translate(-50%,-50%)",
     "border-radius:10px",
+    "box-sizing:border-box",
     ...svGlassStyles(accent),
     "color:#111827",
     "padding:20px 22px",
     "max-width:420px",
     "width:90vw",
-    "z-index:2147483647",
     "font-family:system-ui,sans-serif",
     "font-size:14px",
     "line-height:1.5",
@@ -1277,24 +1448,28 @@ function showBehavioralModal(text, el, warnings, warningTypes) {
 
   modal.innerHTML = `
     <div id="sv-behavior-title" style="font-size:17px;font-weight:700;margin-bottom:8px">ShieldVault - Regret Check</div>
-    <p style="margin:0 0 10px;color:#374151">A local tone check noticed this before it leaves ${surface}:</p>
+    <p id="sv-behavior-lead" style="margin:0 0 10px;color:#374151"></p>
     <ul id="sv-warning-list" style="margin:0 0 14px;padding-left:18px;color:#92400e"></ul>
     <p style="margin:0 0 16px;color:#6b7280;font-size:13px">Your message content is not stored. Edit now, or allow this exact message once and submit again within 5 seconds.</p>
     <div style="display:flex;gap:10px;justify-content:flex-end;align-items:center">
-      <button id="sv-disable-btn" style="margin-right:auto;padding:6px 8px;border-radius:7px;border:1px dashed rgba(180,83,9,0.55);background:transparent;color:#92400e;cursor:pointer;font-size:11px;white-space:nowrap"></button>
-      <button id="sv-edit-btn" style="padding:8px 12px;border-radius:7px;border:1px solid #d1d5db;background:transparent;color:#111827;cursor:pointer;font-size:14px;white-space:nowrap">Edit message</button>
-      <button id="sv-send-btn" style="padding:8px 12px;border-radius:7px;border:none;color:#fff;cursor:pointer;font-size:14px;font-weight:600;white-space:nowrap">Allow once</button>
+      <button id="sv-disable-btn" type="button" style="margin-right:auto;padding:6px 8px;border-radius:7px;border:1px dashed rgba(180,83,9,0.55);background:transparent;color:#92400e;cursor:pointer;font-size:11px;white-space:nowrap"></button>
+      <button id="sv-edit-btn" type="button" style="padding:8px 12px;border-radius:7px;border:1px solid #d1d5db;background:transparent;color:#111827;cursor:pointer;font-size:14px;white-space:nowrap">Edit message</button>
+      <button id="sv-send-btn" type="button" style="padding:8px 12px;border-radius:7px;border:none;color:#fff;cursor:pointer;font-size:14px;font-weight:600;white-space:nowrap">Allow once</button>
     </div>
   `;
+  modal.querySelector("#sv-behavior-lead").textContent =
+    `A local tone check noticed this before it leaves ${surface}:`;
   // textContent (not innerHTML interpolation) for the label — house rule for
   // any string that could ever become dynamic.
-  modal.querySelector("#sv-disable-btn").textContent = disableLabel;
+  const disableBtn = modal.querySelector("#sv-disable-btn");
+  const editBtn = modal.querySelector("#sv-edit-btn");
+  const sendBtn = modal.querySelector("#sv-send-btn");
+  disableBtn.textContent = disableLabel;
 
-  document.body.appendChild(modal);
+  root.appendChild(modal);
 
   const title = modal.querySelector("#sv-behavior-title");
   if (title) title.style.color = accent;
-  const sendBtn = modal.querySelector("#sv-send-btn");
   if (sendBtn) sendBtn.style.background = accent;
 
   const ul = modal.querySelector("#sv-warning-list");
@@ -1332,11 +1507,11 @@ function showBehavioralModal(text, el, warnings, warningTypes) {
     const cooldownEnd = Date.now() + cooldownMs;
     const tick = setInterval(() => {
       const remaining = Math.ceil((cooldownEnd - Date.now()) / 1000);
-      if (remaining > 0 && document.body.contains(modal)) {
+      if (remaining > 0 && host.isConnected) {
         sendBtn.textContent = "Wait " + remaining + "s";
       } else {
         clearInterval(tick);
-        if (document.body.contains(modal)) {
+        if (host.isConnected) {
           sendBtn.textContent = allowLabel;
           sendBtn.disabled = false;
           sendBtn.style.opacity = "1";
@@ -1347,7 +1522,7 @@ function showBehavioralModal(text, el, warnings, warningTypes) {
   }
 
   function teardownModal() {
-    modal.remove();
+    host.remove();
     document.removeEventListener("keydown", onEscape, true);
     unfreezeField();
   }
@@ -1359,27 +1534,29 @@ function showBehavioralModal(text, el, warnings, warningTypes) {
 
   // Escape = "let me edit" — the calmest exit should also be the fastest.
   function onEscape(e) {
-    if (e.key !== "Escape") return;
+    if (e.key !== "Escape" || e.isTrusted !== true) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     closeToEdit();
   }
   document.addEventListener("keydown", onEscape, true);
 
-  document.getElementById("sv-edit-btn").addEventListener("click", closeToEdit);
+  editBtn.addEventListener("click", (event) => {
+    if (!isTrustedOverlayAction(event, host, editBtn)) return;
+    closeToEdit();
+  });
 
-  document.getElementById("sv-send-btn").addEventListener("click", () => {
+  sendBtn.addEventListener("click", (event) => {
+    if (!isTrustedOverlayAction(event, host, sendBtn)) return;
     teardownModal();
     if (el) {
-      el.dataset.shieldvaultBypass = "true";
-      setTimeout(() => {
-        delete el.dataset.shieldvaultBypass;
-      }, 5000);
+      setBehavioralBypass(el, text);
       el.focus();
     }
   });
 
-  document.getElementById("sv-disable-btn").addEventListener("click", async () => {
+  disableBtn.addEventListener("click", async (event) => {
+    if (!isTrustedOverlayAction(event, host, disableBtn)) return;
     await disableSubjectiveWarning(disableType);
     closeToEdit();
   });
@@ -1415,15 +1592,17 @@ function handleDetection(text, el, vector, event) {
     const names = [...new Set(hardMatches.map((m) => m.name))];
 
     if (el) {
-      // Clear any active bypass before hard-blocking
-      delete el.dataset.shieldvaultBypass;
+      // Clear any active behavioral bypass before hard-blocking
+      clearBehavioralBypass(el);
       if (redactable.length) hardRedact(el);
-      // paste/drop were cancelled before insertion, so allow-once must not
-      // restore the fragment over the user's existing field content.
-      showBlockedOverlay(el, text, names, {
-        restoreOnAllow: vector !== "drop" && vector !== "paste",
-      });
     }
+    // Always show feedback when a hard block fires — even if `el` could not be
+    // resolved on a custom editor paste — while only offering Allow-once when a
+    // target field is known. paste/drop were cancelled before insertion, so
+    // allow-once must not restore the fragment over existing field content.
+    showBlockedOverlay(el || null, text, names, {
+      restoreOnAllow: Boolean(el) && vector !== "drop" && vector !== "paste",
+    });
 
     // Sound on block — Plus, opt-in, off by default.
     if (USER_TIER === "plus" && SHIELDVAULT_SETTINGS.soundOnBlock) {
@@ -1462,7 +1641,7 @@ function handleDetection(text, el, vector, event) {
   }
 
   // --- Soft block: behavioral ---
-  if (el && el.dataset.shieldvaultBypass === "true") return false;
+  if (el && hasBehavioralBypass(el, text)) return false;
 
   const warnings = [];
   const warningTypes = [];
@@ -1520,7 +1699,7 @@ document.addEventListener(
       (e.clipboardData || window.clipboardData)?.getData("text") || "";
     if (!pasted) return;
 
-    const el = getActiveEditable();
+    const el = resolveEditable(e.target) || getActiveEditable();
     handleDetection(pasted, el, "paste", e);
   },
   true

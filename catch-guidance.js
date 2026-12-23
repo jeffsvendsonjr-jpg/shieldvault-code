@@ -1,11 +1,8 @@
 // ShieldVault catch guidance — explanation layer only.
-// Runs after content-script.js and enhances the existing hard-block card.
+// Exposes local deterministic guidance metadata for content-script.js to render
+// inside the isolated closed Shadow DOM hard-block card.
 // Detector names/categories are used; matched secret values are never shown or stored.
 (() => {
-  if (typeof showBlockedOverlay !== "function") return;
-
-  const originalShowBlockedOverlay = showBlockedOverlay;
-
   function normalize(names) {
     return (Array.isArray(names) ? names : []).map((name) => String(name || "").toLowerCase());
   }
@@ -94,63 +91,7 @@
     };
   }
 
-  function appendParts(container, parts) {
-    container.textContent = "";
-    for (const part of parts) {
-      const span = document.createElement("span");
-      span.textContent = part.text;
-      if (part.danger) {
-        span.style.cssText = "color:#dc2626;font-weight:700";
-      }
-      container.appendChild(span);
-    }
-  }
-
-  showBlockedOverlay = function enhancedShowBlockedOverlay(el, text, detectorNames, options) {
-    originalShowBlockedOverlay(el, text, detectorNames, options);
-
-    const overlay = document.getElementById("shieldvault-blocked-overlay");
-    if (!overlay) return;
-
-    const guidance = guidanceFor(detectorNames);
-    const children = Array.from(overlay.children);
-    const title = children[0];
-    const detail = children[1];
-    const detectorList = children[2];
-
-    if (title) title.textContent = guidance.title;
-    if (detail) appendParts(detail, guidance.detailParts);
-
-    // Keep the detector category visible for transparency, but de-emphasize it.
-    if (detectorList) {
-      detectorList.style.marginBottom = "9px";
-    }
-
-    const scope = children[3];
-    if (!scope) return;
-
-    const disclosure = document.createElement("div");
-    disclosure.style.cssText = "margin:0 0 10px 0;padding:9px 10px;border-radius:8px;background:rgba(17,24,39,0.04);border:1px solid rgba(107,114,128,0.18)";
-
-    const toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.setAttribute("aria-expanded", "false");
-    toggle.textContent = "Safer next step";
-    toggle.style.cssText = "display:flex;align-items:center;justify-content:space-between;width:100%;padding:0;border:0;background:transparent;color:#374151;font-size:12px;font-weight:700;cursor:pointer;text-align:left";
-
-    const next = document.createElement("div");
-    next.hidden = true;
-    next.textContent = guidance.next;
-    next.style.cssText = "color:#4b5563;font-size:12px;line-height:1.45;margin-top:7px";
-
-    toggle.addEventListener("click", () => {
-      const open = toggle.getAttribute("aria-expanded") === "true";
-      toggle.setAttribute("aria-expanded", open ? "false" : "true");
-      next.hidden = open;
-    });
-
-    disclosure.appendChild(toggle);
-    disclosure.appendChild(next);
-    overlay.insertBefore(disclosure, scope.nextSibling);
+  window.ShieldVaultCatchGuidance = {
+    guidanceFor,
   };
 })();
